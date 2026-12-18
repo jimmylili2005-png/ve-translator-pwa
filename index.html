@@ -132,20 +132,46 @@
           const mimeType = selectedFile.type || (selectedFile.name?.endsWith('.opus') ? 'audio/ogg' : 'video/mp4');
           parts.push({ inline_data: { mime_type: mimeType, data: base64 } });
         }
+const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.0-flash'];
+let data = null;
+let lastErr = '';
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts }] })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error?.message || '请求失败');
+for (let i = 0; i < models.length; i++) {
+  if (i > 0) {
+    statusEl.textContent = i === 1 ? '当前通道拥堵，2秒后自动重试...' : '正在自动切换备用模型...';
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${encodeURIComponent(key)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: {
+        maxOutputTokens: 2048,
+        temperature: 0.2
+      }
+    })
+  });
+  data = await res.json();
+  if (res.ok) {
+    lastErr = '';
+    break;
+  }
+  lastErr = data.error?.message || '请求失败';
+  if (!lastErr.toLowerCase().includes('high demand') && res.status !== 503 && res.status !== 429) {
+    break;
+  }
+}
+if (lastErr) throw new Error(lastErr);
 
-        const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || '未识别到内容';
-        outputEl.textContent = reply;
-        copyBtn.style.display = 'block';
-        statusEl.textContent = '完成';
+const candidate = data?.candidates?.[0];
+const reply = candidate?.content?.parts?.map(p => p.text).join('') || '未识别到内容';
+const finishReason = candidate?.finishReason;
+
+outputEl.textContent = reply;
+copyBtn.style.display = 'block';
+statusEl.textContent = finishReason === 'MAX_TOKENS' ? '完成（内容较长被截断，可重试）' : '完成';
       } catch (err) {
         outputEl.textContent = `出错了：${err.message}`;
         statusEl.textContent = '请检查网络、API Key 或文件格式';
