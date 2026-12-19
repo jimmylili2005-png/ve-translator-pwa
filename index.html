@@ -75,6 +75,8 @@
 
     const HISTORY_KEY = 've_translator_history_v1';
     const MAX_HISTORY = 20;
+    const LARGE_FILE_BYTES = 15 * 1024 * 1024;
+    const REQUEST_TIMEOUT_MS = 60000;
 
     const apiKeyEl = document.getElementById('apiKey');
     const fileInput = document.getElementById('fileInput');
@@ -108,7 +110,15 @@
 
     fileInput.addEventListener('change', (e) => {
       selectedFile = e.target.files[0] || null;
-      fileLabel.textContent = selectedFile ? `已选中：${selectedFile.name}` : '点击选择语音/视频（或直接从 WhatsApp 分享进来）';
+      if (!selectedFile) {
+        fileLabel.textContent = '点击选择语音/视频（或直接从 WhatsApp 分享进来）';
+        return;
+      }
+      const mb = (selectedFile.size / 1024 / 1024).toFixed(1);
+      fileLabel.textContent = `已选中：${selectedFile.name}（${mb} MB）`;
+      if (selectedFile.size > LARGE_FILE_BYTES) {
+        statusEl.textContent = '提示：语音超过 15MB，单次直传容易超时或截断，建议先分段再传。';
+      }
     });
 
     clearBtn.addEventListener('click', () => {
@@ -138,7 +148,8 @@
         if (!files.length) return;
         const file = await files[0].getFile();
         selectedFile = file;
-        fileLabel.textContent = `已从分享接收：${file.name || '媒体文件'}`;
+        const mb = (file.size / 1024 / 1024).toFixed(1);
+        fileLabel.textContent = `已从分享接收：${file.name || '媒体文件'}（${mb} MB）`;
       });
     }
 
@@ -184,6 +195,21 @@
       });
     }
 
+    async function fetchWithTimeout(url, options, timeoutMs = REQUEST_TIMEOUT_MS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          throw new Error('请求超时（60秒），长语音建议分段后再试');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     function loadHistory() {
       try {
         const data = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -205,19 +231,20 @@
       }
       historyListEl.innerHTML = list.map((item) => `
         <div class="history-item">
-          <div class="history-meta">${item.time} · ${item.dir === 'es-zh' ? '委西→中' : '中→委西'} · ${escapeHtml(item.source || '媒体')}</div>
+          <div class="history-meta">${item.time} · ${item.dir === 'es-zh' ? '委西→中' : '中→委西'} · ${escapeHtml(item.source || '媒体')}${item.tag ? ` · ${escapeHtml(item.tag)}` : ''}</div>
           <div class="history-text">${escapeHtml(item.reply)}</div>
         </div>
       `).join('');
     }
 
-    function saveHistory(dir, source, reply) {
+    function saveHistory(dir, source, reply, tag = '') {
       const list = loadHistory();
       list.unshift({
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         dir,
         source: String(source || '').slice(0, 60),
-        reply
+        reply,
+        tag
       });
       localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_HISTORY)));
       renderHistory();
@@ -236,6 +263,15 @@
       const text = textInput.value.trim();
       if (!selectedFile && !text) { alert('请先选择语音/视频或输入文字'); return; }
 
+      if (selectedFile && selectedFile.size > LARGE_FILE_BYTES) {
+        const mb = (selectedFile.size / 1024 / 1024).toFixed(1);
+        const ok = confirm(`该语音约 ${mb} MB（超过 15MB），单次直传容易超时或截断。\n\n点「确定」仍要硬传，点「取消」先去分段。`);
+        if (!ok) {
+          statusEl.textContent = '已取消长语音直传，建议分段后再翻译。';
+          return;
+        }
+      }
+
       goBtn.disabled = true;
       copyBtn.style.display = 'none';
       statusEl.textContent = selectedFile ? '正在处理媒体并翻译，请稍候...' : '正在翻译...';
@@ -247,9 +283,6 @@
         if (text) parts.push({ text: `待翻译文本：\n${text}` });
 
         if (selectedFile) {
-          if (selectedFile.size > 15 * 1024 * 1024) {
-            statusEl.textContent = '提示：文件超过 15MB，建议先剪短再分享，速度更快。';
-          }
           const base64 = await fileToBase64(selectedFile);
           const mimeType = selectedFile.type || (selectedFile.name?.endsWith('.opus') ? 'audio/ogg' : 'video/mp4');
           parts.push({ inline_data: { mime_type: mimeType, data: base64 } });
@@ -261,29 +294,33 @@
 
         for (let i = 0; i < models.length; i++) {
           if (i > 0) {
-            statusEl.textContent = i === 1 ? '当前通道拥堵，2秒后自动重试...' : '正在自动切换备用模型...';
+            statusEl.textContent = i === 1 ? '当前通道拥堵或超时，2秒后自动重试...' : '正在自动切换备用模型...';
             await new Promise(r => setTimeout(r, 2000));
           }
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${encodeURIComponent(key)}`;
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts }],
-              generationConfig: {
-                maxOutputTokens: 2048,
-                temperature: 0.2
-              }
-            })
-          });
-          data = await res.json();
-          if (res.ok) {
-            lastErr = '';
-            break;
-          }
-          lastErr = data.error?.message || '请求失败';
-          if (!lastErr.toLowerCase().includes('high demand') && res.status !== 503 && res.status !== 429) {
-            break;
+          try {
+            const res = await fetchWithTimeout(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts }],
+                generationConfig: {
+                  maxOutputTokens: 2048,
+                  temperature: 0.2
+                }
+              })
+            });
+            data = await res.json();
+            if (res.ok) {
+              lastErr = '';
+              break;
+            }
+            lastErr = data.error?.message || '请求失败';
+            if (!lastErr.toLowerCase().includes('high demand') && res.status !== 503 && res.status !== 429) {
+              break;
+            }
+          } catch (attemptErr) {
+            lastErr = attemptErr.message || '网络请求失败';
           }
         }
         if (lastErr) throw new Error(lastErr);
@@ -291,14 +328,17 @@
         const candidate = data?.candidates?.[0];
         const reply = candidate?.content?.parts?.map(p => p.text).join('') || '未识别到内容';
         const finishReason = candidate?.finishReason;
+        const truncated = finishReason === 'MAX_TOKENS';
 
         outputEl.textContent = reply;
         copyBtn.style.display = 'block';
-        statusEl.textContent = finishReason === 'MAX_TOKENS' ? '完成（内容较长被截断，可重试）' : '完成';
-        saveHistory(direction, text || selectedFile?.name || '', reply);
+        statusEl.textContent = truncated ? '完成（内容较长被截断，长语音建议分段）' : '完成';
+        saveHistory(direction, text || selectedFile?.name || '', reply, truncated ? '已截断' : '');
       } catch (err) {
-        outputEl.textContent = `出错了：${err.message}`;
-        statusEl.textContent = '请检查网络、API Key 或文件格式';
+        const msg = `出错了：${err.message}`;
+        outputEl.textContent = msg;
+        statusEl.textContent = '请检查网络、API Key 或尝试分段上传';
+        saveHistory(direction, text || selectedFile?.name || '', msg, '失败');
       } finally {
         goBtn.disabled = false;
       }
