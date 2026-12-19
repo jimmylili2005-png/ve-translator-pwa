@@ -8,21 +8,30 @@
   <style>
     :root { --bg: #0b141a; --card: #1f2c34; --accent: #00a884; --text: #e9edef; --sub: #8696a0; }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); padding: 16px; margin: 0; }
     h1 { font-size: 18px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
     .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
-    input, textarea, button { width: 100%; border-radius: 8px; border: 1px solid #374248; background: #2a3942; color: var(--text); padding: 10px; font-size: 15px; }
+    input, textarea, button { width: 100%; border-radius: 8px; border: 1px solid #374248; background: #2a3942; color: var(--text); padding: 10px 12px; font-size: 15px; }
     textarea { min-height: 90px; resize: vertical; margin-top: 8px; }
     button { background: var(--accent); border: none; color: #000; font-weight: 700; margin-top: 10px; cursor: pointer; }
     button:disabled { opacity: 0.5; }
-    .file-label { display: block; border: 1px dashed var(--accent); border-radius: 8px; padding: 14px; text-align: center; color: var(--accent); cursor: pointer; margin-top: 8px; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    .row > button { margin-top: 0; }
+    .mode-btn { background: #2a3942; color: var(--text); border: 1px solid #374248; font-weight: 600; }
+    .mode-btn.active { background: var(--accent); color: #000; border-color: var(--accent); }
+    .sub-btn { background: #2a3942; color: var(--text); border: 1px solid #374248; font-weight: 600; width: auto; padding: 6px 10px; font-size: 12px; margin-top: 0; }
+    .file-label { display: block; border: 1px dashed var(--accent); border-radius: 8px; padding: 14px; text-align: center; cursor: pointer; }
     .result { white-space: pre-wrap; line-height: 1.6; font-size: 15px; }
     .hint { font-size: 12px; color: var(--sub); margin-top: 6px; }
+    .history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .history-item { border-top: 1px solid #374248; padding-top: 10px; margin-top: 10px; font-size: 13px; }
+    .history-meta { color: var(--sub); font-size: 12px; margin-bottom: 4px; }
+    .history-text { white-space: pre-wrap; line-height: 1.5; }
   </style>
 </head>
 <body>
   <h1>
-    <span>🇻🇪 委西译中</span>
+    <span>委西译中</span>
     <span style="font-size:12px;color:var(--sub)">免费版 · 本地密钥</span>
   </h1>
 
@@ -32,16 +41,31 @@
   </div>
 
   <div class="card">
+    <div class="row" style="margin-top:0; margin-bottom:8px;">
+      <button id="modeEsZh" class="mode-btn active" type="button">委西 → 中文</button>
+      <button id="modeZhEs" class="mode-btn" type="button">中文 → 委西</button>
+    </div>
     <label class="file-label" for="fileInput" id="fileLabel">点击选择语音/视频（或直接从 WhatsApp 分享进来）</label>
     <input id="fileInput" type="file" accept="video/*,audio/*,.opus,.ogg,.m4a,.mp4" hidden />
-    <textarea id="textInput" placeholder="或者在这里粘贴对方发的西语文字..."></textarea>
-    <button id="goBtn">开始翻译（委内瑞拉西语 → 中文）</button>
+    <textarea id="textInput" placeholder="或者在这里粘贴对方发的西语文字；切到「中文 → 委西」可直接输入要回复的中文..."></textarea>
+    <div class="row">
+      <button id="goBtn" type="button">开始翻译（委内瑞拉西语 ⇄ 中文）</button>
+      <button id="clearBtn" class="sub-btn" type="button" style="padding:10px 14px; font-size:14px; margin-top:10px;">清空</button>
+    </div>
     <div id="status" class="hint"></div>
   </div>
 
   <div class="card">
     <div id="output" class="result">翻译结果会显示在这里（含原句校对与俚语注释）。</div>
-    <button id="copyBtn" style="background:#2a3942;color:var(--text);display:none;">复制中文结果</button>
+    <button id="copyBtn" style="background:#2a3942;color:var(--text);display:none;" type="button">复制中文结果</button>
+  </div>
+
+  <div class="card">
+    <div class="history-head">
+      <span style="font-size:13px;color:var(--sub)">历史记录（最多 20 条，仅存文字）</span>
+      <button id="clearHistoryBtn" class="sub-btn" type="button">清空记录</button>
+    </div>
+    <div id="historyList"><div class="hint">暂无记录</div></div>
   </div>
 
   <script>
@@ -49,24 +73,50 @@
       navigator.serviceWorker.register('sw.js');
     }
 
+    const HISTORY_KEY = 've_translator_history_v1';
+    const MAX_HISTORY = 20;
+
     const apiKeyEl = document.getElementById('apiKey');
     const fileInput = document.getElementById('fileInput');
     const fileLabel = document.getElementById('fileLabel');
     const textInput = document.getElementById('textInput');
     const goBtn = document.getElementById('goBtn');
+    const clearBtn = document.getElementById('clearBtn');
     const statusEl = document.getElementById('status');
     const outputEl = document.getElementById('output');
     const copyBtn = document.getElementById('copyBtn');
+    const modeEsZhBtn = document.getElementById('modeEsZh');
+    const modeZhEsBtn = document.getElementById('modeZhEs');
+    const historyListEl = document.getElementById('historyList');
+    const clearHistoryBtn = document.getElementById('clearHistoryBtn');
 
     let selectedFile = null;
+    let direction = 'es-zh';
+
     apiKeyEl.value = localStorage.getItem('gemini_api_key') || '';
     apiKeyEl.addEventListener('change', () => {
       localStorage.setItem('gemini_api_key', apiKeyEl.value.trim());
     });
 
+    function setDirection(next) {
+      direction = next;
+      modeEsZhBtn.classList.toggle('active', next === 'es-zh');
+      modeZhEsBtn.classList.toggle('active', next === 'zh-es');
+    }
+    modeEsZhBtn.addEventListener('click', () => setDirection('es-zh'));
+    modeZhEsBtn.addEventListener('click', () => setDirection('zh-es'));
+
     fileInput.addEventListener('change', (e) => {
       selectedFile = e.target.files[0] || null;
       fileLabel.textContent = selectedFile ? `已选中：${selectedFile.name}` : '点击选择语音/视频（或直接从 WhatsApp 分享进来）';
+    });
+
+    clearBtn.addEventListener('click', () => {
+      selectedFile = null;
+      fileInput.value = '';
+      textInput.value = '';
+      fileLabel.textContent = '点击选择语音/视频（或直接从 WhatsApp 分享进来）';
+      statusEl.textContent = '已清空当前输入';
     });
 
     if ('serviceWorker' in navigator) {
@@ -82,20 +132,39 @@
       });
     }
 
-    const SYSTEM_PROMPT = `你是精通委内瑞拉西班牙语（加勒比口音、俚语、日常与餐饮/物流商业语境）的中西翻译助手。
+    if ('launchQueue' in window && 'setConsumer' in window.launchQueue) {
+      window.launchQueue.setConsumer(async (launchParams) => {
+        const files = launchParams.files || [];
+        if (!files.length) return;
+        const file = await files[0].getFile();
+        selectedFile = file;
+        fileLabel.textContent = `已从分享接收：${file.name || '媒体文件'}`;
+      });
+    }
+
+    const PROMPT_ES_ZH = `你是精通委内瑞拉西班牙语（加勒比口音、吃音、吞 s、俚语、餐饮与物流商业语境）的中西翻译助手。
+业务背景：餐厅运营（Pro Burger、Dragón de Oro）、供应商送货单/发票/IVA 对账、银行转账与刷卡机（Banesco、BNC、Banco de Venezuela、Pago Móvil、Zinli）、快递物流（ZOOM、TEALCA）及日常沟通。
 任务：
-1. 如果是语音或视频：先准确转写其中的西班牙语原文（遇到吞音或背景杂音请结合上下文还原）。
+1. 如果是语音/视频：先准确转写西语原文（遇到吞音、背景杂音或金额/单号请结合上下文还原）。
 2. 将全部内容翻译成自然、准确、直接的简体中文。
-3. 如果出现委内瑞拉常见俚语、缩略语或容易误解的表达，在最后用“备注”简要解释。
+3. 仅在出现委内瑞拉常见俚语、缩略语或数字/语境易错点时用“备注”简要解释。
 
 输出格式：
 【西语原文】
 ...
-
 【中文翻译】
 ...
-
 【俚语/语境备注】（没有可省略）
+...`;
+
+    const PROMPT_ZH_ES = `你是委内瑞拉本地口语翻译助手，把中文自然翻译成委内瑞拉日常与商业沟通会说的西班牙语（避免生硬机翻腔），适用于餐厅运营、供应商对账、转账/收款确认、快递查件与日常交流。
+
+输出格式：
+【委内瑞拉西语】
+...
+【中文核对】
+...
+【语境备注】（没有可省略）
 ...`;
 
     function fileToBase64(file) {
@@ -107,9 +176,53 @@
       });
     }
 
+    function loadHistory() {
+      try {
+        const data = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+        return Array.isArray(data) ? data : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function renderHistory() {
+      const list = loadHistory();
+      if (!list.length) {
+        historyListEl.innerHTML = '<div class="hint">暂无记录</div>';
+        return;
+      }
+      historyListEl.innerHTML = list.map((item) => `
+        <div class="history-item">
+          <div class="history-meta">${item.time} · ${item.dir === 'es-zh' ? '委西→中' : '中→委西'} · ${escapeHtml(item.source || '媒体')}</div>
+          <div class="history-text">${escapeHtml(item.reply)}</div>
+        </div>
+      `).join('');
+    }
+
+    function saveHistory(dir, source, reply) {
+      const list = loadHistory();
+      list.unshift({
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        dir,
+        source: String(source || '').slice(0, 60),
+        reply
+      });
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_HISTORY)));
+      renderHistory();
+    }
+
+    clearHistoryBtn.addEventListener('click', () => {
+      localStorage.removeItem(HISTORY_KEY);
+      renderHistory();
+    });
+
     async function translateNow() {
       const key = apiKeyEl.value.trim();
-      if (!key) { alert('请先填写你的 Google AI Studio 免费 API Key'); return; }
+      if (!key) { alert('请先填写 Google AI Studio 免费 API Key'); return; }
       localStorage.setItem('gemini_api_key', key);
 
       const text = textInput.value.trim();
@@ -117,11 +230,12 @@
 
       goBtn.disabled = true;
       copyBtn.style.display = 'none';
-      statusEl.textContent = selectedFile ? '正在处理媒体并翻译，请稍候…' : '正在翻译…';
+      statusEl.textContent = selectedFile ? '正在处理媒体并翻译，请稍候...' : '正在翻译...';
       outputEl.textContent = '';
 
       try {
-        const parts = [{ text: SYSTEM_PROMPT }];
+        const prompt = direction === 'es-zh' ? PROMPT_ES_ZH : PROMPT_ZH_ES;
+        const parts = [{ text: prompt }];
         if (text) parts.push({ text: `待翻译文本：\n${text}` });
 
         if (selectedFile) {
@@ -132,46 +246,48 @@
           const mimeType = selectedFile.type || (selectedFile.name?.endsWith('.opus') ? 'audio/ogg' : 'video/mp4');
           parts.push({ inline_data: { mime_type: mimeType, data: base64 } });
         }
-const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.0-flash'];
-let data = null;
-let lastErr = '';
 
-for (let i = 0; i < models.length; i++) {
-  if (i > 0) {
-    statusEl.textContent = i === 1 ? '当前通道拥堵，2秒后自动重试...' : '正在自动切换备用模型...';
-    await new Promise(r => setTimeout(r, 2000));
-  }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${encodeURIComponent(key)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        maxOutputTokens: 2048,
-        temperature: 0.2
-      }
-    })
-  });
-  data = await res.json();
-  if (res.ok) {
-    lastErr = '';
-    break;
-  }
-  lastErr = data.error?.message || '请求失败';
-  if (!lastErr.toLowerCase().includes('high demand') && res.status !== 503 && res.status !== 429) {
-    break;
-  }
-}
-if (lastErr) throw new Error(lastErr);
+        const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.0-flash'];
+        let data = null;
+        let lastErr = '';
 
-const candidate = data?.candidates?.[0];
-const reply = candidate?.content?.parts?.map(p => p.text).join('') || '未识别到内容';
-const finishReason = candidate?.finishReason;
+        for (let i = 0; i < models.length; i++) {
+          if (i > 0) {
+            statusEl.textContent = i === 1 ? '当前通道拥堵，2秒后自动重试...' : '正在自动切换备用模型...';
+            await new Promise(r => setTimeout(r, 2000));
+          }
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${encodeURIComponent(key)}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts }],
+              generationConfig: {
+                maxOutputTokens: 2048,
+                temperature: 0.2
+              }
+            })
+          });
+          data = await res.json();
+          if (res.ok) {
+            lastErr = '';
+            break;
+          }
+          lastErr = data.error?.message || '请求失败';
+          if (!lastErr.toLowerCase().includes('high demand') && res.status !== 503 && res.status !== 429) {
+            break;
+          }
+        }
+        if (lastErr) throw new Error(lastErr);
 
-outputEl.textContent = reply;
-copyBtn.style.display = 'block';
-statusEl.textContent = finishReason === 'MAX_TOKENS' ? '完成（内容较长被截断，可重试）' : '完成';
+        const candidate = data?.candidates?.[0];
+        const reply = candidate?.content?.parts?.map(p => p.text).join('') || '未识别到内容';
+        const finishReason = candidate?.finishReason;
+
+        outputEl.textContent = reply;
+        copyBtn.style.display = 'block';
+        statusEl.textContent = finishReason === 'MAX_TOKENS' ? '完成（内容较长被截断，可重试）' : '完成';
+        saveHistory(direction, text || selectedFile?.name || '', reply);
       } catch (err) {
         outputEl.textContent = `出错了：${err.message}`;
         statusEl.textContent = '请检查网络、API Key 或文件格式';
@@ -184,8 +300,10 @@ statusEl.textContent = finishReason === 'MAX_TOKENS' ? '完成（内容较长被
     copyBtn.addEventListener('click', async () => {
       await navigator.clipboard.writeText(outputEl.textContent);
       copyBtn.textContent = '已复制';
-      setTimeout(() => copyBtn.textContent = '复制中文结果', 1500);
+      setTimeout(() => { copyBtn.textContent = '复制中文结果'; }, 1500);
     });
+
+    renderHistory();
   </script>
 </body>
 </html>
